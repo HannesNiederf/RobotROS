@@ -19,6 +19,7 @@ from robotros_docking.core.maneuver import (  # noqa: E402
     HUB_UP,
     CartManeuver,
     DockingConfig,
+    JumpGuard,
     Pose,
     Station,
     axis_errors,
@@ -175,3 +176,37 @@ def test_slot_back_trim_ignores_a_wall_behind_the_place() -> None:
         ranges2[round((a + math.pi) / inc) % n] = math.hypot(wx - robot.x, wy - robot.y)
     assert slot_points(ranges2, -math.pi, inc, robot, ST, 0.20, 8.0) > 3
     assert slot_points(ranges2, -math.pi, inc, robot, ST, 0.20, 8.0, back_trim=0.06) == 0
+
+
+def test_jump_guard_rejects_jumps_and_follows_drift() -> None:
+    g = JumpGuard(0.08, 0.10)
+    odom = Pose(1.0, 0.0, 0.0)
+    assert g.filter(Pose(5.0, 2.0, 0.5), odom) == Pose(5.0, 2.0, 0.5)   # first pose sets the offset
+    # odom moves 0.1 m forward; map agrees -> accepted
+    m = g.filter(Pose(5.0 + 0.1 * math.cos(0.5), 2.0 + 0.1 * math.sin(0.5), 0.5), Pose(1.1, 0.0, 0.0))
+    assert m.x == pytest.approx(5.0 + 0.1 * math.cos(0.5))
+    # AMCL jumps 0.5 m sideways -> prediction instead
+    m = g.filter(Pose(5.0, 2.6, 0.5), Pose(1.1, 0.0, 0.0))
+    assert m.y == pytest.approx(2.0 + 0.1 * math.sin(0.5)) and g.rejected == 1
+    # small drift (3 cm) is accepted
+    m = g.filter(Pose(5.0 + 0.1 * math.cos(0.5), 2.03 + 0.1 * math.sin(0.5), 0.5), Pose(1.1, 0.0, 0.0))
+    assert m.y == pytest.approx(2.03 + 0.1 * math.sin(0.5))
+    assert g.filter(None, Pose(1.1, 0.0, 0.0)) is not None
+    assert JumpGuard(0.08, 0.1).filter(None, odom) is None
+
+
+def test_engage_ignores_a_localization_jump() -> None:
+    """The robot reaches S although the map pose jumps during the turn and stays wrong (as in CI, 30.11.2026)."""
+    m = CartManeuver("ENGAGE", ST, DockingConfig(), carrying=False)
+    p, t, out_v, jumped = p_pre(), 0.0, 0.0, False
+    while m.result is None and t < 60:
+        jumped = jumped or (m.phase == "TURN_AROUND" and t > 1.0)
+        shown = Pose(p.x + 0.3, p.y - 0.2, p.yaw + 0.3) if jumped else p   # AMCL jump, persists
+        out = m.step(t, shown, p, out_v, HUB_TOP if m.phase == "LIFT" else 0)
+        out_v = out.v
+        if m.phase == "LIFT" and abs(axis_errors(p, ST)[0]) < 0.05:
+            lifted_at = axis_errors(p, ST)
+        p = Pose(p.x + out.v * math.cos(p.yaw) * DT, p.y + out.v * math.sin(p.yaw) * DT, p.yaw + out.w * DT)
+        t += DT
+    assert m.result[0] and m.guard.rejected > 0
+    assert abs(lifted_at[0]) < 0.02 and abs(lifted_at[1]) < 0.01
