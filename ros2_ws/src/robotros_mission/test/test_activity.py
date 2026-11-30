@@ -101,6 +101,7 @@ def test_results_are_held_then_idle() -> None:
 
 def test_obstacle_stop_and_manual() -> None:
     t = armed()
+    t.on_manual_cmd(0.2, 0.0, 0.0)
     t.on_motion(0.2, 0.0)
     assert t.now(0).key == "activity.manual"
     t.on_collision_monitor(CM_STOP)
@@ -117,7 +118,8 @@ def test_every_key_has_a_text_with_its_placeholders() -> None:
     texts = {lang: json.loads((I18N / f"{lang}.json").read_text(encoding="utf-8")) for lang in ("en", "de", "it")}
     src = (PKG / "robotros_mission" / "core" / "activity.py").read_text(encoding="utf-8")
     keys = set(re.findall(r'"((?:activity|plan)\.[a-z_.]+)"', src))
-    keys |= {f"activity.{b}.{s}" for b in ("driving", "manual") for s in ("slow", "slow_obstacle", "standing")}
+    keys |= {f"activity.{b}.{s}" for b in ("driving", "manual", "moving")
+             for s in ("slow", "slow_obstacle", "standing")}
     for lang, data in texts.items():
         missing = keys - data.keys()
         assert not missing, (lang, missing)
@@ -142,5 +144,31 @@ def test_debounce_keeps_short_flicker_out() -> None:
 
 def test_manual_has_no_slow_variant() -> None:
     t = armed()
+    t.on_manual_cmd(0.05, 0.0, 0.0)
     t.on_motion(0.05, 0.0)
     assert t.now(0).key == "activity.manual"
+
+
+def test_manual_only_with_hand_commands() -> None:
+    # Hannes, 30.11.2026: "von Hand" only while the joystick or keyboard really drives.
+    t = armed()
+    t.on_motion(0.1, 0.0)
+    assert t.now(0.0).key == "activity.moving"           # moving without Nav2 and without hand commands
+    t.on_manual_cmd(0.0, 0.0, 0.0)
+    assert t.now(0.1).key == "activity.moving"           # a zero command is no driving by hand
+    t.on_manual_cmd(0.1, 0.0, 1.0)
+    assert t.now(1.2).key == "activity.manual"
+    t.on_motion(0.0, 0.0)
+    assert t.now(2.0).key == "activity.idle"              # 1 s after the last hand command
+
+
+def test_docking_is_shown_as_such() -> None:
+    t = armed()
+    t.on_docking("ENGAGE")
+    t.on_motion(-0.05, 0.0)
+    assert t.now(0.0).key == "activity.docking_engage"
+    t.on_docking("RELEASE")
+    assert t.now(0.1).key == "activity.docking_release"
+    t.on_docking("")
+    t.on_motion(0.0, 0.0)
+    assert t.now(5.0).key == "activity.idle"

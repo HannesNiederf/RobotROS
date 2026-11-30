@@ -8,4 +8,5 @@ activity_narrator:
     wait_s: 4.0               # = Wait in navigate_wait_replan.xml (person_wait_s)
     retries: 3                # = RecoveryNode number_of_retries in navigate_wait_replan.xml
     min_hold_s: 0.8           # speed-derived activities must last this long before they are shown (no flicker)
+    manual_timeout_s: 0.5     # s: /cmd_vel_manual older than this = nobody drives by hand (= twist_mux timeout)
     publish_period_s: 0.5
