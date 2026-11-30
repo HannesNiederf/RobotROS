@@ -47,6 +47,8 @@ class DockingConfig:
     max_omega_reverse: float = 0.30
     hub_timeout_s: float = 6.0
     min_turn_omega: float = 0.08
+    jump_tol_m: float = 0.08         # map pose further than this from the odometry prediction = localization jump
+    jump_tol_rad: float = 0.10
 
 
 @dataclass
@@ -100,6 +102,44 @@ def slot_points(ranges: list[float], angle_min: float, angle_inc: float, robot: 
     return n
 
 
+def compose(a: Pose, b: Pose) -> Pose:
+    """a ∘ b (b expressed in a's frame)."""
+    c, s = math.cos(a.yaw), math.sin(a.yaw)
+    return Pose(a.x + c * b.x - s * b.y, a.y + s * b.x + c * b.y, wrap(a.yaw + b.yaw))
+
+
+def inverse(a: Pose) -> Pose:
+    c, s = math.cos(a.yaw), math.sin(a.yaw)
+    return Pose(-c * a.x - s * a.y, s * a.x - c * a.y, wrap(-a.yaw))
+
+
+class JumpGuard:
+    """Keeps the map pose consistent with the odometry during a maneuver.
+
+    The odom -> map offset is taken from the last accepted pair. A map pose that differs from offset ∘ odom by more
+    than the tolerances is treated as a localization jump (seen in CI on 30.11.2026: AMCL moved 0.6 m while the
+    robot turned on the spot) and replaced by the prediction; accepted poses update the offset, so slow drift of the
+    localization is followed. Without any map pose the guard returns None (odometry-only maneuver).
+    """
+
+    def __init__(self, tol_m: float, tol_rad: float) -> None:
+        self.tol_m, self.tol_rad = tol_m, tol_rad
+        self.offset: Pose | None = None
+        self.rejected = 0
+
+    def filter(self, map_pose: Pose | None, odom: Pose) -> Pose | None:
+        predicted = compose(self.offset, odom) if self.offset is not None else None
+        if map_pose is None:
+            return predicted
+        if predicted is not None and (
+                math.hypot(map_pose.x - predicted.x, map_pose.y - predicted.y) > self.tol_m
+                or abs(wrap(map_pose.yaw - predicted.yaw)) > self.tol_rad):
+            self.rejected += 1
+            return predicted
+        self.offset = compose(map_pose, inverse(odom))
+        return map_pose
+
+
 class CartManeuver:
     def __init__(self, kind: str, st: Station, cfg: DockingConfig, carrying: bool) -> None:
         assert kind in ("ENGAGE", "RELEASE")
@@ -115,6 +155,7 @@ class CartManeuver:
         self.stall_since: float | None = None
         self.turn_dir = 0.0
         self.lift_started = False
+        self.guard = JumpGuard(cfg.jump_tol_m, cfg.jump_tol_rad)
 
     @property
     def fail_code(self) -> str:
@@ -158,6 +199,7 @@ class CartManeuver:
             return Output(mask=self.mask_after(), phase=self.phase)
         if self.phase_start_odom is None:
             self._enter(self.phase, odom, t)
+        map_pose = self.guard.filter(map_pose, odom)
         if not armed:
             return self._fail("robot not armed during the cart maneuver")
 
