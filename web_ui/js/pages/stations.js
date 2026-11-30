@@ -4,7 +4,7 @@
 import * as ros from "../ros.js";
 import * as state from "../state.js";
 import { t } from "../i18n.js";
-import { errorKey } from "../mission.js";
+import { FILL_STATES, errorKey } from "../mission.js";
 
 const SRV = "robotros_interfaces/srv/";
 
@@ -76,10 +76,30 @@ export function initStationsPage(root) {
       main.textContent = `${s.name}  (${t(`stations.kind.${s.kind}`)})`;
       const sub = document.createElement("div");
       sub.className = "sub";
-      const cart = s.kind === "STORAGE" ? (s.occupied ? t("stations.cart", { cart: s.cart_name }) : t("stations.free")) : "";
+      const cart = s.kind === "STORAGE"
+        ? (s.occupied ? `${t("stations.cart", { cart: s.cart_name })}, ${t(`fill.${s.cart_fill || "UNKNOWN"}`)}`
+          : t("stations.free"))
+        : "";
       sub.textContent = [cart, `x ${s.pose.x.toFixed(2)}, y ${s.pose.y.toFixed(2)}`].filter(Boolean).join(" · ");
       main.appendChild(sub);
       row.appendChild(main);
+      if (s.kind === "STORAGE" && s.occupied) {
+        // Fill state of the cart (ADR 0011): empty / full / being processed (never picked up).
+        const group = document.createElement("div");
+        group.className = "fill-group";
+        for (const f of FILL_STATES) {
+          const fb = document.createElement("button");
+          fb.textContent = t(`fill.${f}`);
+          fb.dataset.fill = f;
+          fb.classList.toggle("active", s.cart_fill === f);
+          fb.addEventListener("click", () =>
+            ros.callService("/mission/set_cart_fill", SRV + "SetCartFill", { station_id: s.id, fill_state: f })
+              .then((res) => show(res, "stations.saved", { name: s.name }))
+              .catch(lost));
+          group.appendChild(fb);
+        }
+        row.appendChild(group);
+      }
       if (s.kind === "STORAGE") {
         const b = document.createElement("button");
         b.textContent = t(s.occupied ? "stations.mark_free" : "stations.mark_cart");

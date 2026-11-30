@@ -23,6 +23,13 @@ from .store import Order, Station, Store
 INFO, WARN, ERROR = "INFO", "WARN", "ERROR"
 
 TRANSPORT_STEPS = ("PICKUP_NAV", "ENGAGE", "DEST_NAV", "RELEASE")
+
+# ADR 0011: three priority levels stored as numbers (old orders 0-9 map onto them).
+PRIORITY = {"NORMAL": 3, "URGENT": 6, "NOW": 9}
+
+
+def priority_level(p: int) -> str:
+    return "NOW" if p >= 9 else "URGENT" if p >= 6 else "NORMAL"
 STEP_STATE = {"PICKUP_NAV": "GOTO_PICKUP", "ENGAGE": "ENGAGE_CART", "DEST_NAV": "GOTO_DEST",
               "RELEASE": "RELEASE_CART", "NAV": "GOTO_POINT"}
 NEXT_STEP = {"PICKUP_NAV": "ENGAGE", "ENGAGE": "DEST_NAV", "DEST_NAV": "RELEASE", "RELEASE": "DONE"}
@@ -118,6 +125,7 @@ class Mission:
         self.v_batt = math.nan
         self.map_ok = False
         self.free_cell: Callable[[float, float], bool] = lambda x, y: True
+        self.robot_xy: tuple[float, float] | None = None
         self.lifted, active = store.robot_state()
         self.active_id = 0
         self.running = ""            # step whose command is in progress ("" = nothing running)
@@ -165,22 +173,26 @@ class Mission:
     # ---- services -------------------------------------------------------------------------------
     def create_order(self, type_: str, priority: int, source: int = 0, dest: int = 0,
                      goal: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> tuple[bool, int, str, str]:
+        """Static checks only. Occupancy, cart and fill state are checked right before the start (ADR 0011)."""
+        if priority == 0:
+            priority = PRIORITY["NORMAL"]
         if not 0 <= priority <= 9:
             return False, 0, "E309", "priority must be 0-9"
         if self.mode == "MAPPING" or not self.map_ok:
             return False, 0, "E310", "no active map"
-        if type_ == "TRANSPORT":
-            src, dst = self.store.station(source), self.store.station(dest)
-            if src is None or dst is None:
-                return False, 0, "E304", f"unknown station {source if src is None else dest}"
-            if source == dest:
+        if type_ in ("TRANSPORT", "FETCH_EMPTY"):
+            dst = self.store.station(dest)
+            src = self.store.station(source) if type_ == "TRANSPORT" else None
+            if dst is None or (type_ == "TRANSPORT" and src is None):
+                return False, 0, "E304", f"unknown station {dest if dst is None else source}"
+            if type_ == "TRANSPORT" and source == dest:
                 return False, 0, "E303", "source and destination are the same"
-            reserved = self.store.reserved_stations()
-            if src.kind != "STORAGE" or not src.enabled or not src.occupied or source in reserved:
-                return False, 0, "E301", self._why(src, reserved, need_cart=True)
-            if dst.kind != "STORAGE" or not dst.enabled or dst.occupied or dest in reserved:
-                return False, 0, "E302", self._why(dst, reserved, need_cart=False)
-            order_id = self.store.add_order("TRANSPORT", priority, source, dest)
+            if src is not None and src.kind != "STORAGE":
+                return False, 0, "E301", f"station {src.name} is not a storage place"
+            if dst.kind != "STORAGE":
+                return False, 0, "E302", f"station {dst.name} is not a storage place"
+            rule = "NEAREST_EMPTY" if type_ == "FETCH_EMPTY" else ""
+            order_id = self.store.add_order("TRANSPORT", priority, source if not rule else 0, dest, source_rule=rule)
         elif type_ == "GOTO_POINT":
             if self.lifted:
                 return False, 0, "E309", "GOTO_POINT is only possible without a cart on board"
@@ -220,13 +232,32 @@ class Mission:
             self.store.event(order.id, "RETRY", "")
             self.orders_changed = True
             return True, "", ""
+        if action in ("PAUSE", "UNPAUSE"):
+            if order.state not in ("QUEUED", "DEFERRED"):
+                return False, "E309", "only a waiting order can be paused"
+            self.store.update_order(order.id, paused=int(action == "PAUSE"))
+            self.store.event(order.id, action, "")
+            self.orders_changed = True
+            return True, "", ""
+        if action in ("MOVE_UP", "MOVE_DOWN"):
+            if order.state not in ("QUEUED", "DEFERRED"):
+                return False, "E309", "only a waiting order can be moved"
+            same = [o for o in self.store.orders(("QUEUED", "DEFERRED")) if o.priority == order.priority]
+            i = [o.id for o in same].index(order.id)
+            j = i - 1 if action == "MOVE_UP" else i + 1
+            if 0 <= j < len(same):
+                other = same[j]
+                self.store.update_order(order.id, sort_key=other.sort_key)
+                self.store.update_order(other.id, sort_key=order.sort_key)
+                self.orders_changed = True
+            return True, "", ""
         if action == "SET_PRIORITY":
             if order.state not in ("QUEUED", "DEFERRED"):
                 return False, "E309", "priority can only change while the order waits"
             try:
-                prio = int(value)
+                prio = PRIORITY[value] if value in PRIORITY else int(value)
             except ValueError:
-                return False, "E309", "priority must be 0-9"
+                return False, "E309", "priority must be NORMAL, URGENT, NOW or 0-9"
             if not 0 <= prio <= 9:
                 return False, "E309", "priority must be 0-9"
             self.store.update_order(order.id, priority=prio)
@@ -389,7 +420,7 @@ class Mission:
         return out
 
     def _pick_next(self, now: float) -> None:
-        queued = self.store.orders(("QUEUED",))
+        queued = [o for o in self.store.orders(("QUEUED",)) if not o.paused]
         if not queued:
             self.state = "IDLE"
             return
@@ -404,25 +435,74 @@ class Mission:
             return
         if self.last_error == "E307":
             self.last_error = ""
-        order = queued[0]
-        if order.type == "TRANSPORT":
-            # Recheck against the actual state (spec 9.3).
-            src, dst = self.store.station(order.source_station_id), self.store.station(order.dest_station_id)
-            others = self.store.reserved_stations(exclude_order=order.id)
-            if src is None or dst is None:
+        # ADR 0011: the first order (priority, then position) that can start now starts; the others wait with a
+        # visible reason and are checked again in the next cycle.
+        start: Order | None = None
+        for order in queued:
+            reason, chosen = self._start_check(order)
+            if reason == "E304":
                 self._fail(order, "E304", "station was deleted")
-                return
-            if not src.enabled or not src.occupied or src.id in others:
-                self._fail(order, "E301", self._why(src, others, need_cart=True))
-                return
-            if not dst.enabled or dst.occupied or dst.id in others:
-                self._fail(order, "E302", self._why(dst, others, need_cart=False))
-                return
-        self.active_id = order.id
-        self.store.update_order(order.id, state="ACTIVE")
-        self.store.event(order.id, "STARTED", "")
+                continue
+            if reason != order.wait_reason:
+                self.store.update_order(order.id, wait_reason=reason or None)
+                self.orders_changed = True
+            if not reason and start is None:
+                start = order
+                if chosen:
+                    self.store.update_order(order.id, source_station_id=chosen)
+                    self.store.event(order.id, "SOURCE_CHOSEN", str(chosen))
+        if start is None:
+            self.state, self.waiting_reason = "IDLE", "ORDERS_WAITING"
+            return
+        self.active_id = start.id
+        self.store.update_order(start.id, state="ACTIVE", wait_reason=None)
+        self.store.event(start.id, "STARTED", "")
         self.orders_changed = True
-        self._start_step(self.store.order(order.id) or order, now)
+        self._start_step(self.store.order(start.id) or start, now)
+
+    def _start_check(self, order: Order) -> tuple[str, int]:
+        """("", chosen source or 0) if the order can start now, else (wait reason, 0); "E304" = station gone."""
+        if order.type != "TRANSPORT":
+            return "", 0
+        busy = self.store.reserved_stations(exclude_order=order.id)
+        dst = self.store.station(order.dest_station_id)
+        if dst is None:
+            return "E304", 0
+        if not dst.enabled:
+            return "DEST_DISABLED", 0
+        if dst.occupied:
+            return "DEST_OCCUPIED", 0
+        if dst.id in busy:
+            return "DEST_BUSY", 0
+        if order.source_rule == "NEAREST_EMPTY":
+            best, best_cost = 0, math.inf
+            for st in self.store.stations():
+                if (st.kind != "STORAGE" or not st.enabled or st.cart_fill != "EMPTY" or st.id in busy
+                        or st.id == dst.id):
+                    continue
+                cost = self._route_length(st, dst)
+                if cost < best_cost:
+                    best, best_cost = st.id, cost
+            return ("", best) if best else ("NO_EMPTY_CART", 0)
+        src = self.store.station(order.source_station_id)
+        if src is None:
+            return "E304", 0
+        if not src.enabled:
+            return "SOURCE_DISABLED", 0
+        if not src.occupied:
+            return "SOURCE_NO_CART", 0
+        if src.cart_fill == "PROCESSING":
+            return "SOURCE_PROCESSING", 0
+        if src.id in busy:
+            return "SOURCE_BUSY", 0
+        return "", 0
+
+    def _route_length(self, src: Station, dst: Station) -> float:
+        """Robot -> pick-up point -> drop point. Straight lines for now (ADR 0011; Nav2 path lengths later)."""
+        sx, sy, _ = approach_pose(src, self.cfg.turn_distance)
+        dx, dy, _ = approach_pose(dst, self.cfg.turn_distance)
+        rx, ry = self.robot_xy if self.robot_xy is not None else (sx, sy)
+        return math.hypot(sx - rx, sy - ry) + math.hypot(dx - sx, dy - sy)
 
     def _start_step(self, order: Order, now: float) -> None:
         self.seq += 1
@@ -529,5 +609,5 @@ class Mission:
             "error_code": self.last_error,
             "lifted": self.lifted,
             "waiting_reason": self.waiting_reason,
-            "queue_length": len(self.store.orders(("QUEUED",))),
+            "queue_length": len([o for o in self.store.orders(("QUEUED",)) if not o.paused]),
         }

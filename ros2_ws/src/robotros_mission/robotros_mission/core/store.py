@@ -17,6 +17,7 @@ from pathlib import Path
 SQL_DIR = Path(__file__).resolve().parent.parent / "sql"
 
 OPEN_STATES = ("QUEUED", "ACTIVE", "DEFERRED")
+QUEUE_ORDER = "priority DESC, sort_key ASC, id ASC"  # ADR 0011
 
 
 def now_text() -> str:
@@ -36,6 +37,7 @@ class Station:
     approach_distance: float
     enabled: bool
     cart_name: str = ""  # cart stored here, "" = free
+    cart_fill: str = ""  # EMPTY / FULL / PROCESSING / UNKNOWN of that cart ("" = no cart)
 
     @property
     def occupied(self) -> bool:
@@ -61,6 +63,10 @@ class Order:
     attempts: int
     created_at: str
     cancel_requested: bool
+    paused: bool = False
+    sort_key: float = 0.0
+    wait_reason: str = ""
+    source_rule: str = ""
 
 
 class StoreError(Exception):
@@ -144,20 +150,23 @@ class Store:
     def stations(self, map_id: int | None = None) -> list[Station]:
         map_id = self.active_map_id() if map_id is None else map_id
         rows = self.db.execute(
-            "SELECT s.*, (SELECT name FROM carts c WHERE c.station_id=s.id) AS cart_name "
+            "SELECT s.*, (SELECT name FROM carts c WHERE c.station_id=s.id) AS cart_name, "
+            "(SELECT fill_state FROM carts c WHERE c.station_id=s.id) AS cart_fill "
             "FROM stations s WHERE s.map_id=? ORDER BY s.id", (map_id,)).fetchall()
         return [self._station(r) for r in rows]
 
     def station(self, station_id: int) -> Station | None:
         r = self.db.execute(
-            "SELECT s.*, (SELECT name FROM carts c WHERE c.station_id=s.id) AS cart_name "
+            "SELECT s.*, (SELECT name FROM carts c WHERE c.station_id=s.id) AS cart_name, "
+            "(SELECT fill_state FROM carts c WHERE c.station_id=s.id) AS cart_fill "
             "FROM stations s WHERE s.id=?", (station_id,)).fetchone()
         return self._station(r) if r else None
 
     @staticmethod
     def _station(r: sqlite3.Row) -> Station:
         return Station(int(r["id"]), int(r["map_id"]), r["name"], r["kind"], float(r["x"]), float(r["y"]),
-                       float(r["yaw"]), float(r["approach_distance"]), bool(r["enabled"]), r["cart_name"] or "")
+                       float(r["yaw"]), float(r["approach_distance"]), bool(r["enabled"]), r["cart_name"] or "",
+                       (r["cart_fill"] or "UNKNOWN") if r["cart_name"] else "")
 
     def upsert_station(self, s: Station) -> int:
         """Create (s.id == 0, on the active map) or update a station. Cart occupancy is not touched here."""
@@ -200,6 +209,11 @@ class Store:
                 "ON CONFLICT(name) DO UPDATE SET station_id=excluded.station_id, state=excluded.state",
                 (cart_name, station_id or None, state))
 
+    def set_cart_fill(self, station_id: int, fill_state: str) -> bool:
+        """Fill state of the cart at a station (ADR 0011). False if the station has no cart."""
+        cur = self.db.execute("UPDATE carts SET fill_state=? WHERE station_id=?", (fill_state, station_id))
+        return cur.rowcount > 0
+
     def carry_cart_from(self, station_id: int) -> int:
         """The cart at this station is now on board (CARRIED). Returns its id (0 if the station had none)."""
         row = self.db.execute("SELECT id FROM carts WHERE station_id=?", (station_id,)).fetchone()
@@ -213,13 +227,15 @@ class Store:
 
     # ---- orders ---------------------------------------------------------------------------------
     def add_order(self, type_: str, priority: int, source: int = 0, dest: int = 0,
-                  goal: tuple[float, float, float] = (math.nan, math.nan, math.nan), origin: str = "USER") -> int:
+                  goal: tuple[float, float, float] = (math.nan, math.nan, math.nan), origin: str = "USER",
+                  source_rule: str = "") -> int:
         cur = self.db.execute(
             "INSERT INTO orders(type, origin, priority, source_station_id, dest_station_id, goal_x, goal_y, goal_yaw,"
-            " state, step, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            " state, step, created_at, source_rule) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (type_, origin, priority, source or None, dest or None, *[None if math.isnan(v) else v for v in goal],
-             "QUEUED", "PICKUP_NAV" if type_ == "TRANSPORT" else "NAV", now_text()))
+             "QUEUED", "PICKUP_NAV" if type_ == "TRANSPORT" else "NAV", now_text(), source_rule))
         order_id = int(cur.lastrowid)
+        self.db.execute("UPDATE orders SET sort_key=? WHERE id=?", (float(order_id), order_id))
         self.event(order_id, "CREATED", "")
         return order_id
 
@@ -231,11 +247,11 @@ class Store:
         """Open orders first in queue order, then the most recent finished ones."""
         if states:
             marks = ",".join("?" * len(states))
-            rows = self.db.execute(f"SELECT * FROM orders WHERE state IN ({marks}) ORDER BY priority DESC, id ASC",
+            rows = self.db.execute(f"SELECT * FROM orders WHERE state IN ({marks}) ORDER BY {QUEUE_ORDER}",
                                    states).fetchall()
             return [self._order(r) for r in rows]
         open_rows = self.db.execute(
-            f"SELECT * FROM orders WHERE state IN {OPEN_STATES} ORDER BY priority DESC, id ASC").fetchall()
+            f"SELECT * FROM orders WHERE state IN {OPEN_STATES} ORDER BY {QUEUE_ORDER}").fetchall()
         done_rows = self.db.execute(
             f"SELECT * FROM orders WHERE state NOT IN {OPEN_STATES} ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [self._order(r) for r in list(open_rows) + list(done_rows)]
@@ -249,7 +265,8 @@ class Store:
                      int(r["source_station_id"] or 0), int(r["dest_station_id"] or 0), f(r["goal_x"]),
                      f(r["goal_y"]), f(r["goal_yaw"]), int(r["cart_id"] or 0), r["state"], r["step"] or "",
                      r["error_code"] or "", r["error_detail"] or "", int(r["attempts"] or 0), r["created_at"] or "",
-                     bool(r["cancel_requested"]))
+                     bool(r["cancel_requested"]), bool(r["paused"]), float(r["sort_key"] or r["id"]),
+                     r["wait_reason"] or "", r["source_rule"] or "")
 
     def update_order(self, order_id: int, **fields: object) -> None:
         if not fields:
@@ -262,9 +279,9 @@ class Store:
         self.db.execute(f"UPDATE orders SET {cols} WHERE id=?", (*fields.values(), order_id))
 
     def reserved_stations(self, exclude_order: int = 0) -> set[int]:
-        """Stations of QUEUED or ACTIVE orders (spec 9.3 reservation)."""
+        """Stations of the ACTIVE order. Waiting orders reserve nothing (ADR 0011: checked at start)."""
         rows = self.db.execute(
-            "SELECT source_station_id, dest_station_id FROM orders WHERE state IN ('QUEUED','ACTIVE') AND id<>?",
+            "SELECT source_station_id, dest_station_id FROM orders WHERE state='ACTIVE' AND id<>?",
             (exclude_order,)).fetchall()
         return {int(v) for r in rows for v in (r[0], r[1]) if v}
 

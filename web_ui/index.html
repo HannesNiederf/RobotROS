@@ -86,12 +86,21 @@
   <main id="page-orders" class="page" hidden>
     <section class="card">
       <div class="card-title" data-i18n="orders.new"></div>
+      <div class="hint-small" data-i18n="orders.new_hint"></div>
       <div class="form">
-        <label><span data-i18n="orders.from"></span> <select id="order-source"></select></label>
+        <label><span data-i18n="orders.kind"></span>
+          <select id="order-kind">
+            <option value="TRANSPORT" data-i18n="orders.kind.TRANSPORT"></option>
+            <option value="FETCH_EMPTY" data-i18n="orders.kind.FETCH_EMPTY"></option>
+          </select>
+        </label>
+        <label id="order-source-label"><span data-i18n="orders.from"></span> <select id="order-source"></select></label>
         <label><span data-i18n="orders.to"></span> <select id="order-dest"></select></label>
         <label><span data-i18n="orders.priority"></span>
           <select id="order-priority">
-            <option value="2">2</option><option value="5" selected>5</option><option value="8">8</option>
+            <option value="3" data-i18n="priority.NORMAL" selected></option>
+            <option value="6" data-i18n="priority.URGENT"></option>
+            <option value="9" data-i18n="priority.NOW"></option>
           </select>
         </label>
         <button id="order-create" class="primary" data-i18n="orders.create"></button>

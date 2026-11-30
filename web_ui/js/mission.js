@@ -40,13 +40,27 @@ export function orderRows(orders = [], limit = 10) {
   return [...open, ...done];
 }
 
+/** Priority levels (ADR 0011): value sent with the order, i18n key. */
+export const PRIORITIES = [
+  { value: 3, key: "priority.NORMAL" },
+  { value: 6, key: "priority.URGENT" },
+  { value: 9, key: "priority.NOW" },
+];
+
+/** Level key of a stored priority number (old orders 0-9 map onto the three levels). */
+export function priorityKey(p) {
+  return p >= 9 ? "priority.NOW" : p >= 6 ? "priority.URGENT" : "priority.NORMAL";
+}
+
 /** Actions the operator may take on an order (the mission checks again). */
 export function orderActions(order, status) {
   const out = [];
+  const waiting = order.state === "QUEUED" || order.state === "DEFERRED";
+  if (waiting) out.push("MOVE_UP", "MOVE_DOWN", order.paused ? "UNPAUSE" : "PAUSE");
   if (OPEN.includes(order.state)) out.push("CANCEL");
   if (order.state === "DEFERRED") out.push("RETRY");
-  const waiting = status && status.active_order_id === order.id && status.state === "AWAIT_RESUME";
-  if (waiting) out.push("RESUME_AT_STEP");
+  const paused = status && status.active_order_id === order.id && status.state === "AWAIT_RESUME";
+  if (paused) out.push("RESUME_AT_STEP");
   return out;
 }
 
@@ -59,6 +73,13 @@ export function stationName(stations, id) {
 
 /** i18n key and arguments describing an order. */
 export function orderText(order, stations) {
+  if (order.type === "TRANSPORT" && order.source_rule === "NEAREST_EMPTY") {
+    const from = stationName(stations, order.source_station_id);
+    return {
+      key: from ? "orders.fetch_empty_from" : "orders.fetch_empty",
+      args: { from, to: stationName(stations, order.dest_station_id) },
+    };
+  }
   if (order.type === "TRANSPORT") {
     return {
       key: "orders.transport",
@@ -71,11 +92,23 @@ export function orderText(order, stations) {
   return { key: "orders.goto_dock", args: {} };
 }
 
-/** Station choices for a new transport: sources have a cart, destinations are free; both storage and enabled. */
+/**
+ * Station choices for a new transport: all enabled storage places. Whether a cart is there or the destination is
+ * free is checked right before the start (ADR 0011), so places that are not ready yet can be chosen.
+ */
 export function transportChoices(stations = []) {
   const storage = stations.filter((s) => s.kind === "STORAGE" && s.enabled);
-  return { sources: storage.filter((s) => s.occupied), dests: storage.filter((s) => !s.occupied) };
+  return { sources: storage, dests: storage };
 }
+
+/** Text key of a waiting order's reason ("" = none). */
+export function waitKey(order) {
+  if (order.paused) return "orders.paused";
+  return order.state === "QUEUED" && order.wait_reason ? `orders.wait.${order.wait_reason}` : "";
+}
+
+/** Fill states the operator can set for a cart (ADR 0011). */
+export const FILL_STATES = ["EMPTY", "FULL", "PROCESSING"];
 
 /** Error text key for a mission error code ("" -> ""). */
 export function errorKey(code) {

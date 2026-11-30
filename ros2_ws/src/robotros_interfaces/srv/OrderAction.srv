@@ -4,10 +4,14 @@ string ACTION_CANCEL="CANCEL"
 string ACTION_RETRY="RETRY"
 string ACTION_SET_PRIORITY="SET_PRIORITY"
 string ACTION_RESUME_AT_STEP="RESUME_AT_STEP"
+string ACTION_PAUSE="PAUSE"            # chosen here (ADR 0011): hold a waiting order
+string ACTION_UNPAUSE="UNPAUSE"
+string ACTION_MOVE_UP="MOVE_UP"        # earlier within its priority
+string ACTION_MOVE_DOWN="MOVE_DOWN"
 
 uint32 order_id
 string action
-string value              # priority as text for SET_PRIORITY, step name for RESUME_AT_STEP
+string value              # SET_PRIORITY: NORMAL, URGENT, NOW (or 0-9); RESUME_AT_STEP: step name
 ---
 bool success
 string error_code
