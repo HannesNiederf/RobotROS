@@ -56,7 +56,7 @@ export function initStationsPage(root) {
 
   const setCart = (s, present) =>
     ros.callService("/mission/set_cart_location", SRV + "SetCartLocation", {
-      cart_name: present ? `cart@${s.name}` : s.cart_name,
+      cart_name: present ? "" : s.cart_name, // "" = new cart with a unique name (never another cart's record)
       station_id: present ? s.id : 0,
     }).then((res) => show(res, "stations.saved", { name: s.name })).catch(lost);
 

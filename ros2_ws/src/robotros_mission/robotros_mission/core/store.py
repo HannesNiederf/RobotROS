@@ -209,6 +209,20 @@ class Store:
                 "ON CONFLICT(name) DO UPDATE SET station_id=excluded.station_id, state=excluded.state",
                 (cart_name, station_id or None, state))
 
+    def new_cart_name(self, base: str) -> str:
+        """A cart name not used yet: base, base-2, base-3, ... A marked cart must never take over the record of
+        another cart (e.g. one carried by the robot or stored elsewhere after a transport)."""
+        name, n = base, 1
+        while self.db.execute("SELECT 1 FROM carts WHERE name=?", (name,)).fetchone():
+            n += 1
+            name = f"{base}-{n}"
+        return name
+
+    def station_locked(self, station_id: int) -> bool:
+        """Cart marking and station edits are refused only for the stations of the ACTIVE order; waiting orders
+        are checked again right before their start (ADR 0011)."""
+        return station_id in self.reserved_stations()
+
     def set_cart_fill(self, station_id: int, fill_state: str) -> bool:
         """Fill state of the cart at a station (ADR 0011). False if the station has no cart."""
         cur = self.db.execute("UPDATE carts SET fill_state=? WHERE station_id=?", (fill_state, station_id))

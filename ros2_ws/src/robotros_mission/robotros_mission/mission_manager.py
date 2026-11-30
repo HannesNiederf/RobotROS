@@ -227,15 +227,19 @@ class MissionManager(Node):
 
     def on_set_cart(self, req: SetCartLocation.Request, res: SetCartLocation.Response) -> SetCartLocation.Response:
         with self.lock:
-            if not req.cart_name:
+            st = self.store.station(req.station_id) if req.station_id else None
+            if not req.cart_name and not req.station_id:
                 res.success, res.error_code = False, "E309"
-            elif req.station_id and self.store.station(req.station_id) is None:
+            elif req.station_id and st is None:
                 res.success, res.error_code = False, "E304"
-            elif req.station_id and self.store.station_in_use(req.station_id):
+            elif req.station_id and self.store.station_locked(req.station_id):
                 res.success, res.error_code = False, "E309"
+            elif st is not None and not req.cart_name and st.cart_name:
+                res.success = True  # "a cart is here" and there already is one
             else:
+                name = req.cart_name or self.store.new_cart_name(f"cart@{st.name}")
                 try:
-                    self.store.set_cart_location(req.cart_name, int(req.station_id))
+                    self.store.set_cart_location(name, int(req.station_id))
                     res.success = True
                 except StoreError:
                     res.success, res.error_code = False, "E401"
@@ -272,17 +276,19 @@ class MissionManager(Node):
             if s.id and self.store.station(s.id) is None:
                 res.success, res.error_code = False, "E304"
                 return res
-            if s.id and self.store.station_in_use(s.id):
+            if s.id and self.store.station_locked(s.id):
                 res.success, res.error_code = False, "E309"
                 return res
             approach = float(s.approach_distance) if s.approach_distance > 0 else 0.40
             try:
                 sid = self.store.upsert_station(Station(int(s.id), map_id, s.name.strip(), s.kind, s.pose.x,
                                                         s.pose.y, s.pose.theta, approach, bool(s.enabled)))
-                if s.kind == "STORAGE" and s.occupied:
-                    self.store.set_cart_location(s.cart_name or f"cart@{s.name.strip()}", sid)
+                current = self.store.station(sid)
+                if s.kind == "STORAGE" and s.occupied and s.cart_name:
+                    self.store.set_cart_location(s.cart_name, sid)
+                elif s.kind == "STORAGE" and s.occupied and not (current and current.cart_name):
+                    self.store.set_cart_location(self.store.new_cart_name(f"cart@{s.name.strip()}"), sid)
                 elif s.kind == "STORAGE" and not s.occupied:
-                    current = self.store.station(sid)
                     if current is not None and current.cart_name:
                         self.store.set_cart_location(current.cart_name, 0)
                 res.success, res.station_id = True, sid

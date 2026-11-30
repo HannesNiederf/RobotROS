@@ -1,6 +1,6 @@
 # Spec: softwarespezifikation.md section 5.2 (/mission/set_cart_location).
 # Response fields are not given in the spec; success/error_code chosen here.
-string cart_name
+string cart_name           # "" with a station_id = a new cart is at that station (unique name, chosen here)
 uint32 station_id         # 0 = cart is not at any station
 ---
 bool success
