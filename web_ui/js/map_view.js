@@ -128,7 +128,9 @@ export class MapView {
       // Square = taught station pose, short line = direction the front points (out of the box, ÄM-01 D-33).
       const c = worldToCanvas(this.tf, st.pose.x, st.pose.y);
       const h = Math.max(7, 0.15 * scale);
-      ctx.fillStyle = st.kind === "DOCK" ? "#7b1fa2" : st.occupied ? "#8d6e63" : "#ffffff";
+      // ADR 0011: white = free, light = empty cart, brown = full, orange = being processed, grey = unknown.
+      const fills = { EMPTY: "#d7ccc8", FULL: "#6d4c41", PROCESSING: "#ef6c00", UNKNOWN: "#9e9e9e" };
+      ctx.fillStyle = st.kind === "DOCK" ? "#7b1fa2" : st.occupied ? fills[st.cart_fill] || fills.UNKNOWN : "#ffffff";
       ctx.strokeStyle = st.kind === "DOCK" ? "#4a148c" : "#4e342e";
       ctx.lineWidth = 2;
       ctx.fillRect(c.px - h, c.py - h, 2 * h, 2 * h);

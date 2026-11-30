@@ -12,3 +12,4 @@ float32 approach_distance
 bool enabled
 bool occupied
 string cart_name
+string cart_fill          # chosen here (ADR 0011): EMPTY, FULL, PROCESSING or UNKNOWN; "" when no cart

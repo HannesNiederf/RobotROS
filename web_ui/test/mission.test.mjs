@@ -6,6 +6,8 @@ import {
   errorKey,
   orderActions,
   orderRows,
+  priorityKey,
+  waitKey,
   orderText,
   stationName,
   transportChoices,
@@ -45,8 +47,11 @@ test("orders: open first, finished limited; actions per state", () => {
     { id: 1, state: "CANCELLED" },
   ];
   assert.deepEqual(orderRows(orders, 1).map((o) => o.id), [5, 6, 3, 2]);
-  assert.deepEqual(orderActions({ id: 6, state: "QUEUED" }, null), ["CANCEL"]);
-  assert.deepEqual(orderActions({ id: 3, state: "DEFERRED" }, null), ["CANCEL", "RETRY"]);
+  assert.deepEqual(orderActions({ id: 6, state: "QUEUED", paused: false }, null),
+    ["MOVE_UP", "MOVE_DOWN", "PAUSE", "CANCEL"]);
+  assert.deepEqual(orderActions({ id: 6, state: "QUEUED", paused: true }, null),
+    ["MOVE_UP", "MOVE_DOWN", "UNPAUSE", "CANCEL"]);
+  assert.deepEqual(orderActions({ id: 3, state: "DEFERRED" }, null), ["MOVE_UP", "MOVE_DOWN", "PAUSE", "CANCEL", "RETRY"]);
   assert.deepEqual(orderActions({ id: 5, state: "ACTIVE" }, { active_order_id: 5, state: "AWAIT_RESUME" }),
     ["CANCEL", "RESUME_AT_STEP"]);
   assert.deepEqual(orderActions({ id: 2, state: "COMPLETED" }, null), []);
@@ -62,10 +67,26 @@ test("order text and station names", () => {
   assert.deepEqual(gp.args, { x: "1.00", y: "-0.50" });
 });
 
-test("transport choices: enabled storage places, sources with cart, destinations free", () => {
+test("transport choices: all enabled storage places (checked at start, ADR 0011)", () => {
   const c = transportChoices(stations);
-  assert.deepEqual(c.sources.map((s) => s.name), ["A"]);
-  assert.deepEqual(c.dests.map((s) => s.name), ["B"]);
+  assert.deepEqual(c.sources.map((s) => s.name), ["A", "B"]);
+  assert.deepEqual(c.dests.map((s) => s.name), ["A", "B"]);
+});
+
+test("priority levels, wait reasons, fetch-empty text", () => {
+  assert.equal(priorityKey(3), "priority.NORMAL");
+  assert.equal(priorityKey(5), "priority.NORMAL");
+  assert.equal(priorityKey(6), "priority.URGENT");
+  assert.equal(priorityKey(9), "priority.NOW");
+  assert.equal(waitKey({ state: "QUEUED", wait_reason: "DEST_OCCUPIED", paused: false }), "orders.wait.DEST_OCCUPIED");
+  assert.equal(waitKey({ state: "QUEUED", wait_reason: "", paused: true }), "orders.paused");
+  assert.equal(waitKey({ state: "ACTIVE", wait_reason: "", paused: false }), "");
+  const fe = orderText({ type: "TRANSPORT", source_rule: "NEAREST_EMPTY", source_station_id: 0, dest_station_id: 2 },
+    stations);
+  assert.deepEqual(fe, { key: "orders.fetch_empty", args: { from: "", to: "B" } });
+  const chosen = orderText({ type: "TRANSPORT", source_rule: "NEAREST_EMPTY", source_station_id: 1, dest_station_id: 2 },
+    stations);
+  assert.equal(chosen.key, "orders.fetch_empty_from");
 });
 
 test("every error code the mission sends has a text in en.json", () => {
@@ -73,6 +94,14 @@ test("every error code the mission sends has a text in en.json", () => {
   for (const code of ["E101", "E102", "E203", "E206", "E301", "E302", "E303", "E304", "E305", "E306", "E307",
     "E308", "E309", "E310", "E401"]) {
     assert.ok(en[errorKey(code)], code);
+  }
+  for (const r of ["DEST_DISABLED", "DEST_OCCUPIED", "DEST_BUSY", "NO_EMPTY_CART", "SOURCE_DISABLED",
+    "SOURCE_NO_CART", "SOURCE_PROCESSING", "SOURCE_BUSY"]) {
+    assert.ok(en[`orders.wait.${r}`], r);
+  }
+  for (const k of ["priority.NORMAL", "priority.URGENT", "priority.NOW", "fill.EMPTY", "fill.FULL", "fill.PROCESSING",
+    "fill.UNKNOWN", "orders.action.PAUSE", "orders.action.UNPAUSE", "orders.action.MOVE_UP", "orders.action.MOVE_DOWN"]) {
+    assert.ok(en[k], k);
   }
   assert.equal(errorKey(""), "");
   for (const s of ["BOOTING", "LOCKED", "IDLE", "AWAIT_RESUME", "GOTO_POINT", "PAUSED_SAFETY", "HELD_WITH_CART"]) {

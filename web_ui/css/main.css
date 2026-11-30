@@ -81,3 +81,10 @@ main[hidden] { display: none; }
 .drive-arrow { display: inline-block; font-size: 28px; color: #1f5fd1; transition: transform 0.2s; }
 .resume-bar { position: absolute; left: 14px; right: 330px; top: 14px; display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 12px; background: #fff3e0; border: 2px solid #ef6c00; font-size: 18px; }
 .resume-bar[hidden] { display: none; }
+
+/* ADR 0011: order list and cart fill state. */
+.row[data-paused="true"] { opacity: 0.6; }
+.fill-group { display: flex; gap: 4px; }
+.fill-group button { min-width: 64px; }
+.fill-group button.active { background: #1f5fd1; color: #fff; }
+.fill-group button[data-fill="PROCESSING"].active { background: #ef6c00; }

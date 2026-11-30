@@ -1,6 +1,6 @@
 # Spec: softwarespezifikation.md section 5.2 and 9.3 (/mission/create_order).
-string type               # Order.TYPE_*
-uint8 priority            # 0-9, default 5
+string type               # Order.TYPE_*; FETCH_EMPTY: dest only, source chosen at start (ADR 0011)
+uint8 priority            # 3 normal, 6 urgent, 9 next (ADR 0011); 0 = normal
 uint32 source_station_id
 uint32 dest_station_id
 geometry_msgs/Pose2D goal # only for GOTO_POINT

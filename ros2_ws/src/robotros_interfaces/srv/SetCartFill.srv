@@ -1,0 +1,11 @@
+# Chosen here (ADR 0011): fill state of the cart at a station, set by the operator on the Surface.
+string FILL_EMPTY="EMPTY"
+string FILL_FULL="FULL"
+string FILL_PROCESSING="PROCESSING"   # being filled or emptied: never picked up
+string FILL_UNKNOWN="UNKNOWN"
+
+uint32 station_id
+string fill_state
+---
+bool success
+string error_code

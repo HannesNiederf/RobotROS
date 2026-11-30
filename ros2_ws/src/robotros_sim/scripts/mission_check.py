@@ -2,7 +2,8 @@
 """Check of mission_manager part 1 in a running nav simulation (ADR 0007), run by tools/sim_start.sh nav --check.
 
 Stations: two storage places are taught over /map/upsert_station and appear on /web/stations.
-Order checks: E303, E301, a valid TRANSPORT, E301 again for the reserved source.
+Order checks: E303 at creation; an order whose places are not ready is accepted and waits with a reason
+(ADR 0011, checked at start); a valid TRANSPORT starts.
 TRANSPORT to a taught place without a real cart: the robot drives to the pre-check point, the slot check of the
 docking server sees no cart and the order is DEFERRED with E301 (ADR 0009).
 Real TRANSPORT from S1 (cart C1 in the world) to a free place S3 near the north wall: turn, reverse under the cart,
@@ -131,11 +132,18 @@ class MissionCheck(Node):
         self.report(listed, "/web/stations lists both stations, S1 with a cart, S2 free")
         # ---- order checks ----
         self.report(self.create("TRANSPORT", s1, s1).error_code == "E303", "TRANSPORT S1 -> S1 refused with E303")
-        self.report(self.create("TRANSPORT", s2, s1).error_code == "E301", "TRANSPORT from empty S2 refused (E301)")
+        early = self.create("TRANSPORT", s2, s1)
+        self.report(early.success, f"TRANSPORT S2 -> S1 accepted although not ready (order {early.order_id})")
         res = self.create("TRANSPORT", s1, s2)
         self.report(res.success, f"TRANSPORT S1 -> S2 accepted (order {res.order_id})")
         tid = res.order_id
-        self.report(self.create("TRANSPORT", s1, s2).error_code == "E301", "second order from reserved S1: E301")
+        waits = self.spin_until(lambda: (o := self.order(early.order_id)) is not None and o.wait_reason != "", 10.0)
+        o = self.order(early.order_id)
+        self.report(waits and o.state == "QUEUED",
+                    f"the order that is not ready waits ({o.wait_reason if o else '-'}), the other one runs")
+        cancel = self.call(OrderAction, "/mission/order_action",
+                           OrderAction.Request(order_id=early.order_id, action="CANCEL"))
+        self.report(cancel is not None and cancel.success, "the waiting order can be cancelled")
         # ---- transport until cart handling ----
         pickup = self.spin_until(lambda: "GOTO_PICKUP" in self.states, 20.0)
         self.report(pickup, "mission drives to the pickup station (GOTO_PICKUP)")

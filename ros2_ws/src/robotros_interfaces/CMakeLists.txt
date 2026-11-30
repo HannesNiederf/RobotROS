@@ -40,6 +40,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/ResolveAlert.srv"
   "srv/SetMode.srv"
   "srv/SetCartLocation.srv"
+  "srv/SetCartFill.srv"
   "srv/SaveMap.srv"
   "srv/ListMaps.srv"
   "srv/ActivateMap.srv"

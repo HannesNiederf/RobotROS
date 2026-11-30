@@ -35,6 +35,7 @@ from robotros_interfaces.srv import (
     OrderAction,
     ResolveAlert,
     SetArm,
+    SetCartFill,
     SetCartLocation,
     UpsertStation,
 )
@@ -121,6 +122,7 @@ class MissionManager(Node):
         self.create_service(ResolveAlert, "mission/resolve_alert", self.on_resolve_alert, callback_group=cb)
         self.create_service(Trigger, "mission/software_estop", self.on_software_estop, callback_group=cb)
         self.create_service(SetCartLocation, "mission/set_cart_location", self.on_set_cart, callback_group=cb)
+        self.create_service(SetCartFill, "mission/set_cart_fill", self.on_set_cart_fill, callback_group=cb)
         self.create_service(UpsertStation, "map/upsert_station", self.on_upsert_station, callback_group=cb)
         self.create_service(DeleteStation, "map/delete_station", self.on_delete_station, callback_group=cb)
         self.create_timer(1.0 / g("tick_hz").value, self.on_tick, callback_group=self.timer_group)
@@ -141,8 +143,10 @@ class MissionManager(Node):
         with self.lock:
             self.mission.v_batt = float(msg.v_batt)
 
-    def on_pose(self, _msg: PoseStamped) -> None:
+    def on_pose(self, msg: PoseStamped) -> None:
         self.last_pose_time = self.now()
+        with self.lock:
+            self.mission.robot_xy = (msg.pose.position.x, msg.pose.position.y)
 
     def on_map(self, msg: OccupancyGrid) -> None:
         info, data, thr = msg.info, msg.data, self.free_threshold
@@ -236,6 +240,22 @@ class MissionManager(Node):
                 except StoreError:
                     res.success, res.error_code = False, "E401"
                 self.mission.stations_changed = True
+            self.after_change()
+        return res
+
+    def on_set_cart_fill(self, req: SetCartFill.Request, res: SetCartFill.Response) -> SetCartFill.Response:
+        """Fill state of the cart at a station (ADR 0011): EMPTY, FULL, PROCESSING, UNKNOWN."""
+        with self.lock:
+            if req.fill_state not in ("EMPTY", "FULL", "PROCESSING", "UNKNOWN"):
+                res.success, res.error_code = False, "E309"
+            elif self.store.station(req.station_id) is None:
+                res.success, res.error_code = False, "E304"
+            elif not self.store.set_cart_fill(int(req.station_id), req.fill_state):
+                res.success, res.error_code = False, "E309"  # no cart at this station
+            else:
+                res.success = True
+                self.mission.stations_changed = True
+                self.mission.orders_changed = True  # waiting orders may start now
             self.after_change()
         return res
 
@@ -440,7 +460,7 @@ class MissionManager(Node):
             m = OrderMsg(id=o.id, type=o.type, priority=o.priority, source_station_id=o.source_station_id,
                          dest_station_id=o.dest_station_id, state=o.state, step=o.step, error_code=o.error_code,
                          error_detail=o.error_detail, attempts=min(o.attempts, 255), created_at=o.created_at,
-                         origin=o.origin)
+                         origin=o.origin, paused=o.paused, wait_reason=o.wait_reason, source_rule=o.source_rule)
             m.goal = Pose2D(x=0.0 if math.isnan(o.goal_x) else o.goal_x, y=0.0 if math.isnan(o.goal_y) else o.goal_y,
                             theta=0.0 if math.isnan(o.goal_yaw) else o.goal_yaw)
             msg.orders.append(m)
@@ -451,7 +471,7 @@ class MissionManager(Node):
         for s in self.store.stations():
             msg.stations.append(StationMsg(id=s.id, name=s.name, kind=s.kind, pose=Pose2D(x=s.x, y=s.y, theta=s.yaw),
                                            approach_distance=s.approach_distance, enabled=s.enabled,
-                                           occupied=s.occupied, cart_name=s.cart_name))
+                                           occupied=s.occupied, cart_name=s.cart_name, cart_fill=s.cart_fill))
         self.pub_stations.publish(msg)
 
 

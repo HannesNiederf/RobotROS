@@ -49,9 +49,9 @@ def cmds(m: Mission, now: float = 0.0, kind: type | None = None) -> list:
 
 def test_schema_and_migrations(tmp_path: Path) -> None:
     store = Store(str(tmp_path / "x.db"))
-    assert store.schema_version() == 2
+    assert store.schema_version() == 3
     again = Store(str(tmp_path / "x.db"))  # reopening applies nothing twice
-    assert again.schema_version() == 2
+    assert again.schema_version() == 3
     mode = again.db.execute("PRAGMA journal_mode").fetchone()[0]
     assert mode == "wal"
 
@@ -67,18 +67,17 @@ def test_approach_pose_storage_and_dock() -> None:
 
 
 def test_create_order_checks() -> None:
+    # ADR 0011: only static checks when the order is created; occupancy is checked right before the start.
     m, ids = make(cart_at=("A", "C"))
     assert m.create_order("TRANSPORT", 5, ids["A"], 999)[2] == "E304"
     assert m.create_order("TRANSPORT", 5, ids["A"], ids["A"])[2] == "E303"
-    assert m.create_order("TRANSPORT", 5, ids["B"], ids["A"])[2] == "E301"   # B has no cart
-    assert m.create_order("TRANSPORT", 5, ids["A"], ids["C"])[2] == "E302"   # C is occupied
     assert m.create_order("TRANSPORT", 5, ids["D"], ids["B"])[2] == "E301"   # dock is no storage place
+    assert m.create_order("TRANSPORT", 5, ids["A"], ids["D"])[2] == "E302"
     assert m.create_order("TRANSPORT", 10, ids["A"], ids["B"])[2] == "E309"
-    ok, oid, code, _ = m.create_order("TRANSPORT", 5, ids["A"], ids["B"])
-    assert ok and oid and code == ""
-    # A and B are reserved now
-    assert m.create_order("TRANSPORT", 5, ids["C"], ids["B"])[2] == "E302"
-    assert m.create_order("TRANSPORT", 5, ids["A"], ids["B"])[2] == "E301"
+    assert m.create_order("TRANSPORT", 5, ids["B"], ids["A"])[0]   # B has no cart yet: allowed now
+    assert m.create_order("TRANSPORT", 5, ids["A"], ids["C"])[0]   # C occupied now: allowed now
+    assert m.create_order("FETCH_EMPTY", 0, 0, ids["B"])[0]
+    assert m.create_order("FETCH_EMPTY", 0, 0, 999)[2] == "E304"
     m.set_map(False)
     assert m.create_order("GOTO_POINT", 5, goal=(0.0, 0.0, 0.0))[2] == "E310"
     m.set_map(True, free_cell=lambda x, y: x < 5)
@@ -270,15 +269,85 @@ def test_battery_gate_and_map_gate() -> None:
     assert m.active_id == oid
 
 
-def test_recheck_at_start_defers() -> None:
-    m, ids = make()
+def test_waits_until_destination_is_free_others_run_first() -> None:
+    # ADR 0011: an order whose destination is still occupied waits (visible reason); later orders run first.
+    m, ids = make(cart_at=("A", "C"))
     m.armed = False
-    oid = m.create_order("TRANSPORT", 5, ids["A"], ids["B"])[1]
-    m.store.set_cart_location("cart9", ids["B"])  # someone put a cart on B meanwhile
+    first = m.create_order("TRANSPORT", 3, ids["A"], ids["C"])[1]   # C occupied
+    second = m.create_order("TRANSPORT", 3, ids["C"], ids["B"])[1]  # frees C
+    m.set_safety(True)
+    nav = cmds(m, 0.0, Navigate)
+    assert m.active_id == second
+    assert m.store.order(first).wait_reason == "DEST_OCCUPIED" and m.store.order(first).state == "QUEUED"
+    run_transport(m, second, nav[0])
+    cmds(m)
+    assert m.active_id == first and m.store.order(first).wait_reason == ""
+
+
+def run_transport(m: Mission, oid: int, first: Navigate) -> None:
+    for i, kind in enumerate((Navigate, Engage, Navigate, Release)):
+        c = [first] if i == 0 else cmds(m, 0.0, kind)
+        assert len(c) == 1, (kind, m.state)
+        if kind is Navigate:
+            m.nav_result(c[0].seq, Result(True))
+        else:
+            m.docking_result(c[0].seq, Result(True))
+    cmds(m)
+    assert m.store.order(oid).state == "COMPLETED"
+
+
+def test_wait_reasons() -> None:
+    m, ids = make(cart_at=("A",))
+    m.armed = False
+    o1 = m.create_order("TRANSPORT", 3, ids["B"], ids["C"])[1]
+    m.store.set_cart_location("cartB", ids["B"])
+    m.store.set_cart_fill(ids["B"], "PROCESSING")
+    o2 = m.create_order("FETCH_EMPTY", 3, 0, ids["C"])[1]
     m.set_safety(True)
     cmds(m)
+    assert m.store.order(o1).wait_reason == "SOURCE_PROCESSING"
+    assert m.store.order(o2).wait_reason == "NO_EMPTY_CART"
+    assert m.state == "IDLE" and m.status()["waiting_reason"] == "ORDERS_WAITING"
+    m.store.set_cart_fill(ids["B"], "FULL")
+    cmds(m)
+    assert m.active_id == o1
+
+
+def test_fetch_empty_picks_nearest_empty_cart() -> None:
+    m, ids = make(cart_at=("A", "C"))
+    m.store.set_cart_fill(ids["A"], "EMPTY")
+    m.store.set_cart_fill(ids["C"], "EMPTY")
+    m.robot_xy = (3.5, 0.0)          # robot near C
+    m.armed = False
+    oid = m.create_order("FETCH_EMPTY", 3, 0, ids["B"])[1]
+    m.set_safety(True)
+    nav = cmds(m, 0.0, Navigate)[0]
     o = m.store.order(oid)
-    assert o.state == "DEFERRED" and o.error_code == "E302"
+    assert o.source_station_id == ids["C"] and o.source_rule == "NEAREST_EMPTY"
+    assert (nav.x, nav.y) == pytest.approx((3.7, 0.0))
+    assert ("SOURCE_CHOSEN", str(ids["C"])) in m.store.events(oid)
+
+
+def test_pause_priority_levels_and_moving() -> None:
+    m, ids = make()
+    m.armed = False
+    a = m.create_order("GOTO_POINT", 3, goal=(1.0, 0.0, 0.0))[1]
+    b = m.create_order("GOTO_POINT", 3, goal=(2.0, 0.0, 0.0))[1]
+    c = m.create_order("GOTO_POINT", 3, goal=(3.0, 0.0, 0.0))[1]
+    assert [o.id for o in m.store.orders(("QUEUED",))] == [a, b, c]
+    assert m.order_action(c, "MOVE_UP")[0]
+    assert [o.id for o in m.store.orders(("QUEUED",))] == [a, c, b]
+    assert m.order_action(a, "MOVE_UP")[0]           # already first: no change
+    assert m.order_action(c, "SET_PRIORITY", "NOW")[0]
+    assert [o.id for o in m.store.orders(("QUEUED",))] == [c, a, b]
+    assert m.order_action(c, "PAUSE")[0] and m.order_action(a, "PAUSE")[0]
+    assert m.status()["queue_length"] == 1
+    m.set_safety(True)
+    cmds(m)
+    assert m.active_id == b                          # paused orders are skipped
+    assert m.order_action(c, "UNPAUSE")[0] and not m.store.order(c).paused
+    assert m.order_action(b, "PAUSE")[1] == "E309"   # running: cannot be paused
+    assert m.order_action(c, "SET_PRIORITY", "SOON")[1] == "E309"
 
 
 def test_docking_unavailable_and_failed() -> None:
