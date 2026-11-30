@@ -8,6 +8,7 @@ import rclpy
 import yaml
 from action_msgs.msg import GoalStatusArray
 from ament_index_python.packages import get_package_share_directory
+from geometry_msgs.msg import Twist
 from nav2_msgs.action import NavigateToPose
 from nav2_msgs.msg import BehaviorTreeLog, CollisionMonitorState
 from nav_msgs.msg import Odometry, Path
@@ -30,6 +31,7 @@ class ActivityNarrator(Node):
         self.declare_parameter("wait_s", 4.0)
         self.declare_parameter("retries", 3)
         self.declare_parameter("min_hold_s", 0.8)
+        self.declare_parameter("manual_timeout_s", 0.5)
         self.declare_parameter("publish_period_s", 0.5)
         with open(self.get_parameter("speed_profiles_yaml").value, encoding="utf-8") as f:
             nominal = float(yaml.safe_load(f)["NORMAL"]["v"])
@@ -38,7 +40,7 @@ class ActivityNarrator(Node):
             moving_speed=p("moving_speed").value, turning_rate=p("turning_rate").value,
             slow_fraction=p("slow_fraction").value, nominal_speed=nominal,
             result_hold_s=p("result_hold_s").value, wait_s=p("wait_s").value, retries=p("retries").value,
-            min_hold_s=p("min_hold_s").value))
+            min_hold_s=p("min_hold_s").value, manual_timeout_s=p("manual_timeout_s").value))
         self.pub = self.create_publisher(ActivityState, "activity", 10)
         self.create_subscription(SafetyState, "hw/safety", self.on_safety, 10)
         self.create_subscription(GoalStatusArray, "navigate_to_pose/_action/status", self.on_status, 10)
@@ -48,6 +50,12 @@ class ActivityNarrator(Node):
         self.create_subscription(Odometry, "odom", self.on_odom, 10)
         self.create_subscription(CollisionMonitorState, "collision_monitor_state", self.on_cm, 10)
         self.create_subscription(Path, "plan", self.on_plan, 10)
+        # Only commands on /cmd_vel_manual mean "driven by hand"; cart maneuvers are shown as such.
+        self.create_subscription(Twist, "cmd_vel_manual", self.on_manual, 10)
+        self.docking_active: dict[str, bool] = {"ENGAGE": False, "RELEASE": False}
+        for kind, name in (("ENGAGE", "docking/engage_cart"), ("RELEASE", "docking/release_cart")):
+            self.create_subscription(GoalStatusArray, f"{name}/_action/status",
+                                     lambda m, k=kind: self.on_docking_status(k, m), 10)
         self.create_timer(p("publish_period_s").value, self.publish)
 
     def now_s(self) -> float:
@@ -74,6 +82,15 @@ class ActivityNarrator(Node):
 
     def on_odom(self, msg: Odometry) -> None:
         self.tracker.on_motion(msg.twist.twist.linear.x, msg.twist.twist.angular.z)
+
+    def on_manual(self, msg: Twist) -> None:
+        self.tracker.on_manual_cmd(msg.linear.x, msg.angular.z, self.now_s())
+
+    def on_docking_status(self, kind: str, msg: GoalStatusArray) -> None:
+        # accepted, executing, canceling
+        self.docking_active[kind] = any(st.status in (1, 2, 3) for st in msg.status_list)
+        self.tracker.on_docking("ENGAGE" if self.docking_active["ENGAGE"] else
+                                "RELEASE" if self.docking_active["RELEASE"] else "")
 
     def on_cm(self, msg: CollisionMonitorState) -> None:
         self.tracker.on_collision_monitor(msg.action_type)

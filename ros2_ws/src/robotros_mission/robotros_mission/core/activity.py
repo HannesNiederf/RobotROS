@@ -38,13 +38,14 @@ class ActivityConfig:
     wait_s: float = 4.0               # person_wait_s, shown in the plan while waiting
     retries: int = 3                  # recovery retries of the behavior tree
     min_hold_s: float = 0.8           # a motion-derived activity must last this long before it is shown
+    manual_timeout_s: float = 0.5     # /cmd_vel_manual older than this: nobody drives by hand (twist_mux timeout)
 
 
 # Shown at once; all other keys (derived from speed, short planning steps) only after min_hold_s.
 IMMEDIATE = frozenset({
     "activity.estop", "activity.not_armed", "activity.stopped_obstacle", "activity.backing_up",
     "activity.waiting", "activity.clearing_map", "activity.goal_reached", "activity.goal_canceled",
-    "activity.goal_failed",
+    "activity.goal_failed", "activity.docking_engage", "activity.docking_release",
 })
 
 
@@ -76,6 +77,8 @@ class ActivityTracker:
         self.eta_s: float | None = None
         self.recoveries = 0
         self.planning = False
+        self.manual_since: float | None = None   # time of the last non-zero /cmd_vel_manual
+        self.docking = ""                        # "ENGAGE" / "RELEASE" while a cart maneuver runs
         self.shown: Activity | None = None
         self.candidate: str | None = None
         self.candidate_since = 0.0
@@ -107,6 +110,18 @@ class ActivityTracker:
 
     def on_motion(self, v: float, w: float) -> None:
         self.v, self.w = v, w
+
+    def on_manual_cmd(self, v: float, w: float, t: float) -> None:
+        """A command on /cmd_vel_manual (joystick, keyboard). Zero commands do not count as driving by hand."""
+        if abs(v) > 1e-3 or abs(w) > 1e-3:
+            self.manual_since = t
+
+    def on_docking(self, kind: str) -> None:
+        """Cart maneuver of the docking server: "ENGAGE", "RELEASE" or "" (none)."""
+        self.docking = kind
+
+    def manual_active(self, t: float) -> bool:
+        return self.manual_since is not None and t - self.manual_since <= self.cfg.manual_timeout_s
 
     def on_collision_monitor(self, action: int) -> None:
         self.cm_action = action
@@ -175,11 +190,18 @@ class ActivityTracker:
             if self.planning and abs(self.v) < self.cfg.moving_speed and abs(self.w) < self.cfg.turning_rate:
                 return Activity("activity.planning")
             return self._motion("activity.driving")
+        if self.docking == "ENGAGE":
+            return Activity("activity.docking_engage")
+        if self.docking == "RELEASE":
+            return Activity("activity.docking_release")
         result = self._result(t)
         if result:
             return result
-        if abs(self.v) >= self.cfg.moving_speed or abs(self.w) > self.cfg.turning_rate:
+        if self.manual_active(t):
             return self._motion("activity.manual")
+        if abs(self.v) >= self.cfg.moving_speed or abs(self.w) > self.cfg.turning_rate:
+            # Moving, but neither Nav2 nor a hand command: e.g. a check script or the rest of a stop ramp.
+            return self._motion("activity.moving")
         return Activity("activity.idle")
 
     def plan(self, t: float) -> Activity:
