@@ -197,5 +197,7 @@
   "ui.connection.lost": "Connection lost",
   "ui.connection.lost_long": "Connection lost – robot continues its work autonomously",
   "ui.estop": "STOP",
-  "ui.no_data": "no current data"
+  "ui.no_data": "no current data",
+  "orders.kind_hint.TRANSPORT": "The robot takes the cart from the place under \"From\" to the place under \"To\".",
+  "orders.kind_hint.FETCH_EMPTY": "The robot fetches the nearest cart marked \"empty\" and brings it to the place under \"To\"."
 }

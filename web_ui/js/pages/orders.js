@@ -31,6 +31,7 @@ export function initOrdersPage(root) {
     fill(src, c.sources);
     fill(dst, c.dests);
     srcLabel.hidden = kind.value === "FETCH_EMPTY";
+    root.querySelector("#order-kind-hint").textContent = t(`orders.kind_hint.${kind.value}`);
   };
   kind.addEventListener("change", renderForm);
 

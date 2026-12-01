@@ -197,5 +197,7 @@
   "ui.connection.lost": "Verbindung verloren",
   "ui.connection.lost_long": "Verbindung verloren – der Roboter arbeitet selbstständig weiter",
   "ui.estop": "STOPP",
-  "ui.no_data": "keine aktuellen Daten"
+  "ui.no_data": "keine aktuellen Daten",
+  "orders.kind_hint.TRANSPORT": "Der Roboter bringt den Korb vom Platz bei „Von“ zum Platz bei „Nach“.",
+  "orders.kind_hint.FETCH_EMPTY": "Der Roboter holt den nächstgelegenen Korb mit Zustand „leer“ und bringt ihn zum Platz bei „Nach“."
 }
