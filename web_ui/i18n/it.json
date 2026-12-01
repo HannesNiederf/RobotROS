@@ -197,5 +197,7 @@
   "ui.connection.lost": "Connessione persa",
   "ui.connection.lost_long": "Connessione persa – il robot continua il lavoro in autonomia",
   "ui.estop": "STOP",
-  "ui.no_data": "nessun dato aggiornato"
+  "ui.no_data": "nessun dato aggiornato",
+  "orders.kind_hint.TRANSPORT": "Il robot porta il carrello dal posto in \"Da\" al posto in \"A\".",
+  "orders.kind_hint.FETCH_EMPTY": "Il robot prende il carrello \"vuoto\" più vicino e lo porta al posto in \"A\"."
 }

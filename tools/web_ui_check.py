@@ -89,6 +89,12 @@ def main() -> int:
             page.evaluate("window.robotros.showPage('orders')")
             report(wait_js(f"!!document.querySelector('#order-list [data-order-id=\"{oid}\"]')", 5),
                    "Orders page lists the order")
+            # Surface 01.12.2026: "from" stayed visible for "bring an empty cart" (CSS display overrode hidden).
+            page.select_option("#order-kind", "FETCH_EMPTY")
+            report(not page.is_visible("#order-source-label") and page.is_visible("#order-dest"),
+                   "'bring an empty cart' hides 'from' and keeps 'to'")
+            page.select_option("#order-kind", "TRANSPORT")
+            report(page.is_visible("#order-source-label"), "'cart from A to B' shows 'from' again")
             page.evaluate("window.robotros.showPage('map')")
 
         # Software E-stop button (spec 13.2) and the acknowledge dialog (spec 6.3).
