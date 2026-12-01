@@ -5,7 +5,8 @@ Stations: two storage places are taught over /map/upsert_station and appear on /
 Order checks: E303 at creation; an order whose places are not ready is accepted and waits with a reason
 (ADR 0011, checked at start); a valid TRANSPORT starts.
 TRANSPORT to a taught place without a real cart: the robot drives to the pre-check point, the slot check of the
-docking server sees no cart and the order is DEFERRED with E301 (ADR 0009).
+docking server sees no cart and the order is DEFERRED with E301 (ADR 0009). While the cart check is paused
+(cart_check_enabled false in docking.yaml, ADR 0012) the order is cancelled on the way instead.
 Real TRANSPORT from S1 (cart C1 in the world) to a free place S3 near the north wall: turn, reverse under the cart,
 lift, drive to S3, reverse in, lower, drive out; the order completes and the cart is booked at S3.
 (The Gazebo cart does not move yet.)
@@ -22,6 +23,8 @@ import time
 from collections.abc import Callable
 
 import rclpy
+import yaml
+from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import Pose2D, PoseStamped
 from rclpy.node import Node
 from rclpy.parameter import Parameter
@@ -39,6 +42,13 @@ POINT = (-1.0, 0.0, 0.0)
 # (ADR 0003; seen as Nav2 error 208 in 2 of about 6 runs on 27.11.2026). Front pointing out of the box (D-33).
 WORLD_S1 = (-3.25, 0.0, 0.0)
 WORLD_S3 = (-2.5, 3.25, -math.pi / 2)
+
+
+def cart_check_enabled() -> bool:
+    """cart_check_enabled as docking_server gets it from robotros_bringup/config/docking.yaml."""
+    path = f"{get_package_share_directory('robotros_bringup')}/config/docking.yaml"
+    with open(path, encoding="utf-8") as f:
+        return bool(yaml.safe_load(f)["docking_server"]["ros__parameters"].get("cart_check_enabled", False))
 
 
 class MissionCheck(Node):
@@ -157,15 +167,23 @@ class MissionCheck(Node):
         # ---- transport until cart handling ----
         pickup = self.spin_until(lambda: "GOTO_PICKUP" in self.states, 20.0)
         self.report(pickup, "mission drives to the pickup station (GOTO_PICKUP)")
-        deferred = self.spin_until(lambda: self.order_state(tid) == "DEFERRED", 180.0)
-        o = self.order(tid)
-        self.report(deferred and o is not None and o.error_code == "E301",
-                    f"slot check sees no cart: order DEFERRED with E301 ({o.state if o else '-'} "
-                    f"{o.error_code if o else ''})")
-        d = self.dist_to(S1[0] + 0.7, S1[1])
-        self.report(d < 0.35, f"robot stopped at the pre-check point of S1 ({d:.2f} m away)")
-        self.report(self.spin_until(lambda: any(a.code == "E301" for a in self.alerts), 5.0),
-                    "alert E301 on /mission/alerts")
+        if cart_check_enabled():
+            deferred = self.spin_until(lambda: self.order_state(tid) == "DEFERRED", 180.0)
+            o = self.order(tid)
+            self.report(deferred and o is not None and o.error_code == "E301",
+                        f"slot check sees no cart: order DEFERRED with E301 ({o.state if o else '-'} "
+                        f"{o.error_code if o else ''})")
+            d = self.dist_to(S1[0] + 0.7, S1[1])
+            self.report(d < 0.35, f"robot stopped at the pre-check point of S1 ({d:.2f} m away)")
+            self.report(self.spin_until(lambda: any(a.code == "E301" for a in self.alerts), 5.0),
+                        "alert E301 on /mission/alerts")
+        else:
+            print("info  cart check paused (ADR 0012): the order without a real cart is cancelled on the way",
+                  flush=True)
+            cancel = self.call(OrderAction, "/mission/order_action", OrderAction.Request(order_id=tid, action="CANCEL"))
+            self.report(cancel is not None and cancel.success
+                        and self.spin_until(lambda: self.order_state(tid) == "CANCELLED", 30.0),
+                        f"the transport is cancelled on the way ({self.order_state(tid)})")
         still = {s.id: s.occupied for s in self.stations.stations} if self.stations else {}
         self.report(still.get(s1) is True and still.get(s2) is False, "cart still at S1, S2 still free")
         # ---- GOTO_POINT with software E-stop and resume ----

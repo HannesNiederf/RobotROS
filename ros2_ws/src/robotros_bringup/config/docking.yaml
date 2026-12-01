@@ -28,7 +28,8 @@ docking_server:
     cart_half_size_m: 0.20        # m, cart 0.40 m outside (round 26 placeholder)
     slot_free_max_points: 3       # (T)
     cart_present_min_points: 8    # (T)
-    cart_check_enabled: true      # true with SECTOR (D-37)
+    cart_check_enabled: false     # D-37 says true with SECTOR; paused by the owner until the CAD of the carts is final
+                                  # (01.12.2026, ADR 0012). The free-slot check when releasing (E302) stays on.
     range_max: 8.0                # m, as scan_masker
     hub_pwm: 255
     pose_max_age_s: 1.0           # s, older map pose = odometry only (chosen here)

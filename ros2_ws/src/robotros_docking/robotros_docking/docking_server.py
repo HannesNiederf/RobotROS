@@ -53,7 +53,7 @@ class DockingServer(Node):
             "cart_half_size_m": 0.20,
             "slot_free_max_points": 3,
             "cart_present_min_points": 8,
-            "cart_check_enabled": True,
+            "cart_check_enabled": False,  # ADR 0012
             "range_max": 8.0,
             "hub_pwm": 255,
             "pose_max_age_s": 1.0,
