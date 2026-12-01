@@ -439,3 +439,22 @@ def test_slot_check_codes_do_not_need_the_operator() -> None:
     cmds(m)
     o = m.store.order(oid)
     assert o.state == "DEFERRED" and o.error_code == "E301" and m.state == "IDLE"
+
+
+def test_cart_marking_with_waiting_orders_and_unique_names() -> None:
+    """30.11.2026 (Surface): "cart is here" was refused while a waiting order used the station."""
+    m, ids = make(cart_at=())
+    ok, oid, _, _ = m.create_order("TRANSPORT", 0, ids["A"], ids["B"])
+    assert ok
+    m.tick(0.0)
+    assert m.store.order(oid).wait_reason == "SOURCE_NO_CART"
+    assert not m.store.station_locked(ids["A"])          # only waiting -> marking allowed
+    name = m.store.new_cart_name("cart@A")
+    m.store.set_cart_location(name, ids["A"])
+    assert m.store.set_cart_fill(ids["A"], "EMPTY")
+    first = cmds(m, 1.0, Navigate)
+    assert first and m.store.order(oid).state == "ACTIVE"
+    assert m.store.station_locked(ids["A"]) and m.store.station_locked(ids["B"])
+    # the cart record keeps its name when moved; a new cart at A must not take it over
+    m.store.carry_cart_from(ids["A"])
+    assert m.store.new_cart_name("cart@A") == "cart@A-2"

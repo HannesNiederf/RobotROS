@@ -27,7 +27,7 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from robotros_interfaces.msg import MissionStatus, OperatorAlert, OrderList, SafetyState, Station, StationList
-from robotros_interfaces.srv import AckSafety, CreateOrder, OrderAction, UpsertStation
+from robotros_interfaces.srv import AckSafety, CreateOrder, OrderAction, SetCartLocation, UpsertStation
 from std_srvs.srv import Trigger
 
 # Station poses: the pre-check point P_pre = S + 0.70 m along the station heading is a goal that sim_nav.sh reaches.
@@ -134,16 +134,26 @@ class MissionCheck(Node):
         self.report(self.create("TRANSPORT", s1, s1).error_code == "E303", "TRANSPORT S1 -> S1 refused with E303")
         early = self.create("TRANSPORT", s2, s1)
         self.report(early.success, f"TRANSPORT S2 -> S1 accepted although not ready (order {early.order_id})")
-        res = self.create("TRANSPORT", s1, s2)
-        self.report(res.success, f"TRANSPORT S1 -> S2 accepted (order {res.order_id})")
-        tid = res.order_id
         waits = self.spin_until(lambda: (o := self.order(early.order_id)) is not None and o.wait_reason != "", 10.0)
         o = self.order(early.order_id)
-        self.report(waits and o.state == "QUEUED",
-                    f"the order that is not ready waits ({o.wait_reason if o else '-'}), the other one runs")
+        self.report(waits and o.state == "QUEUED", f"the order that is not ready waits ({o.wait_reason if o else '-'})")
+        # Surface 30.11.2026: "a cart is here" was refused while a waiting order used the station.
+        mark = self.call(SetCartLocation, "/mission/set_cart_location",
+                         SetCartLocation.Request(cart_name="", station_id=s2))
+        self.report(mark is not None and mark.success,
+                    f"a cart can be marked at S2 while a waiting order uses it ({mark.error_code if mark else '-'})")
+        cart = {}
+        self.spin_until(lambda: self.stations is not None and bool(
+            cart.update({s.id: s.cart_name for s in self.stations.stations}) or cart.get(s2)), 10.0)
+        free = self.call(SetCartLocation, "/mission/set_cart_location",
+                         SetCartLocation.Request(cart_name=cart.get(s2, ""), station_id=0))
+        self.report(free is not None and free.success, f"and removed again (cart '{cart.get(s2, '')}')")
         cancel = self.call(OrderAction, "/mission/order_action",
                            OrderAction.Request(order_id=early.order_id, action="CANCEL"))
         self.report(cancel is not None and cancel.success, "the waiting order can be cancelled")
+        res = self.create("TRANSPORT", s1, s2)
+        self.report(res.success, f"TRANSPORT S1 -> S2 accepted (order {res.order_id})")
+        tid = res.order_id
         # ---- transport until cart handling ----
         pickup = self.spin_until(lambda: "GOTO_PICKUP" in self.states, 20.0)
         self.report(pickup, "mission drives to the pickup station (GOTO_PICKUP)")
